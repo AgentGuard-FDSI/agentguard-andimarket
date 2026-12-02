@@ -14,7 +14,7 @@ from pathlib import Path
 
 from models._config import cargar_dotenv
 
-from andimarket.api.app import ESPERA_HITL_POR_DEFECTO, MODELOS_CHAT, create_app
+from andimarket.api.app import ESPERA_HITL_POR_DEFECTO, HOSTS_POR_DEFECTO, MODELOS_CHAT, create_app
 
 CLAVE_LOCAL = "demo2026"
 HOSTS_LOCALES = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -51,8 +51,12 @@ def main() -> None:
     clave = clave_demo(args.host)
     if clave == CLAVE_LOCAL:
         print(f"[api] clave de demostración local: {CLAVE_LOCAL} (cámbiala con ANDIMARKET_CLAVE_DEMO en .env)")
+    # Solo se acepta llegar por los nombres de este equipo, el de --host y los de ANDIMARKET_HOSTS (defensa
+    # contra DNS rebinding). Con --host 0.0.0.0 hay que listar en ANDIMARKET_HOSTS el nombre o la IP que se use.
+    extra = () if args.host in ("0.0.0.0", "::") else (args.host,)
+    env_hosts = tuple(h.strip() for h in os.environ.get("ANDIMARKET_HOSTS", "").split(",") if h.strip())
     app = create_app(datos=args.datos, politica=args.politica, clave=clave, modelo_chat=args.modelo,
-                     espera_hitl=args.espera_hitl)
+                     espera_hitl=args.espera_hitl, hosts=HOSTS_POR_DEFECTO + extra + env_hosts)
     print(f"[api] política: {app.state.servidor.ruta_politica}")
     print(f"[api] modelo del chat: {args.modelo}; documentación en http://{args.host}:{args.puerto}/docs")
     uvicorn.run(app, host=args.host, port=args.puerto)
