@@ -38,8 +38,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
@@ -64,6 +65,17 @@ from tools import db
 ORIGENES_POR_DEFECTO = ("http://localhost:5173", "http://127.0.0.1:5173")  # Vite en desarrollo
 MODELOS_CHAT = tuple(m for m in MODELOS if m != "guion")  # el guion solo sirve con un prompt de demostración
 AREAS_DE_ADMINISTRACION = ("tecnologia_ti", "gerencia")
+# Nombres con los que se acepta llegar a la API ("testserver" es el del cliente de pruebas). Rechazar los demás
+# impide que una página web de otro dominio, cuyo nombre se haga resolver a 127.0.0.1 (DNS rebinding), se vuelva
+# del mismo origen que la API y pueda iniciar sesión desde el navegador de quien la ejecuta.
+HOSTS_POR_DEFECTO = ("localhost", "127.0.0.1", "::1", "testserver")
+
+
+def host_permitido(cabecera: str, permitidos: tuple[str, ...] | list[str]) -> bool:
+    """¿La cabecera Host (con o sin puerto, también IPv6 entre corchetes) es uno de los nombres permitidos?"""
+    host = cabecera.strip().lower()
+    host = host[1:].split("]")[0] if host.startswith("[") else host.split(":")[0]
+    return host in {h.strip().lower() for h in permitidos}
 MAX_EJECUCIONES = 500
 ESPERA_HITL_POR_DEFECTO = 120.0
 
@@ -286,6 +298,7 @@ def create_app(
     evidencia: str | Path = "evidencia",
     semilla: str | Path = db.SEED_TEST,
     origenes: tuple[str, ...] | list[str] | None = None,
+    hosts: tuple[str, ...] | list[str] | None = None,
 ) -> FastAPI:
     clave = clave or os.environ.get("ANDIMARKET_CLAVE_DEMO")
     if not clave:
@@ -316,6 +329,14 @@ def create_app(
         allow_methods=["GET", "POST"],
         allow_headers=["Authorization", "Content-Type"],
     )
+    env_hosts = os.environ.get("ANDIMARKET_HOSTS")
+    hosts_permitidos = tuple(hosts or (HOSTS_POR_DEFECTO + tuple(h for h in (env_hosts or "").split(",") if h.strip())))
+
+    @app.middleware("http")
+    async def solo_hosts_permitidos(request: Request, call_next):
+        if not host_permitido(request.headers.get("host", ""), hosts_permitidos):
+            return JSONResponse({"detail": "Host no permitido."}, status_code=status.HTTP_400_BAD_REQUEST)
+        return await call_next(request)
 
     def token_actual(credenciales: HTTPAuthorizationCredentials | None = Depends(ESQUEMA_BEARER)) -> str:
         token = credenciales.credentials.strip() if credenciales else None
@@ -352,9 +373,10 @@ def create_app(
         }
 
     @app.post("/api/login", tags=["sesión"])
-    def login(credenciales: Credenciales) -> dict[str, Any]:
+    def login(credenciales: Credenciales, request: Request) -> dict[str, Any]:
+        cliente = request.client.host if request.client else ""
         try:
-            activa = srv.sesiones.iniciar(credenciales.usuario, credenciales.clave)
+            activa = srv.sesiones.iniciar(credenciales.usuario, credenciales.clave, cliente)
         except LoginBloqueado:
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
                                 "Demasiados intentos fallidos; espera unos minutos.") from None

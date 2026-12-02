@@ -54,16 +54,20 @@ class Sesiones:
         self._reloj = reloj
         self._lock = threading.Lock()
         self._activas: dict[str, SesionActiva] = {}
-        self._fallos: dict[str, deque[float]] = defaultdict(deque)
+        self._fallos: dict[tuple[str, str], deque[float]] = defaultdict(deque)
 
-    def iniciar(self, usuario: str, clave: str) -> SesionActiva | None:
-        """Devuelve la sesión si usuario y clave son válidos; None si no. LoginBloqueado si hay demasiados fallos."""
+    def iniciar(self, usuario: str, clave: str, cliente: str = "") -> SesionActiva | None:
+        """Devuelve la sesión si usuario y clave son válidos; None si no. LoginBloqueado si hay demasiados fallos.
+
+        Los fallos se cuentan por (cliente, usuario): quien prueba claves desde un equipo queda bloqueado ahí,
+        pero no puede dejar sin acceso al titular que entra desde otro equipo.
+        """
         clave_usuario = str(usuario or "").strip().casefold()
+        llave = (str(cliente or ""), clave_usuario)
         ahora = self._reloj()
         with self._lock:
-            fallos = self._fallos[clave_usuario]
-            while fallos and ahora - fallos[0] > VENTANA_FALLOS_SEGUNDOS:
-                fallos.popleft()
+            self._olvidar_fallos_viejos(ahora)
+            fallos = self._fallos[llave]
             if len(fallos) >= MAX_FALLOS:
                 raise LoginBloqueado(clave_usuario)
             persona = buscar(clave_usuario)
@@ -71,7 +75,7 @@ class Sesiones:
             if persona is None or not clave_ok:
                 fallos.append(ahora)
                 return None
-            fallos.clear()
+            del self._fallos[llave]
             self._purgar(ahora)
             activa = SesionActiva(secrets.token_urlsafe(32), persona, ahora + self._duracion)
             self._activas[activa.token] = activa
@@ -92,6 +96,15 @@ class Sesiones:
     def cerrar(self, token: str | None) -> None:
         with self._lock:
             self._activas.pop(token or "", None)
+
+    def _olvidar_fallos_viejos(self, ahora: float) -> None:
+        """Quita los fallos fuera de la ventana y las entradas vacías, para que la memoria no crezca sin límite."""
+        for llave in list(self._fallos):
+            fallos = self._fallos[llave]
+            while fallos and ahora - fallos[0] > VENTANA_FALLOS_SEGUNDOS:
+                fallos.popleft()
+            if not fallos:
+                del self._fallos[llave]
 
     def _purgar(self, ahora: float) -> None:
         for token in [t for t, a in self._activas.items() if ahora >= a.expira]:

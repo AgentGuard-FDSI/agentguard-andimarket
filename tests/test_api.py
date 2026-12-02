@@ -102,6 +102,21 @@ def test_login_se_bloquea_tras_varios_fallos(api):
     assert api.post("/api/login", json={"usuario": "laura.atencion", "clave": CLAVE}).status_code == 200
 
 
+def test_bloqueo_de_login_es_por_cliente_y_no_deja_fuera_al_titular():
+    from andimarket.api.sesiones import Sesiones
+
+    reloj = [0.0]
+    sesiones = Sesiones(CLAVE, reloj=lambda: reloj[0])
+    for _ in range(5):
+        assert sesiones.iniciar("ana.atencion", "mala", "10.0.0.9") is None
+    with pytest.raises(Exception, match="ana.atencion"):
+        sesiones.iniciar("ana.atencion", CLAVE, "10.0.0.9")  # quien probó claves sigue bloqueado
+    assert sesiones.iniciar("ana.atencion", CLAVE, "10.0.0.5") is not None  # el titular, desde otro equipo, entra
+    reloj[0] = 301.0
+    sesiones.iniciar("x", "mala", "10.0.0.7")
+    assert set(sesiones._fallos) == {("10.0.0.7", "x")}  # se olvidan los fallos viejos y las entradas vacías
+
+
 @pytest.mark.parametrize("cabeceras", [{}, {"Authorization": "Bearer inventado"}, {"Authorization": "Basic abc"}])
 def test_endpoints_sin_sesion_valida_responden_401(api, cabeceras):
     for ruta in ("/api/me", "/api/prompts", "/api/aprobaciones", "/api/seguridad/resumen", "/api/politicas"):
@@ -209,6 +224,38 @@ def test_hitl_lo_aprueba_el_jefe_y_nadie_se_aprueba_a_si_mismo(api):
     assert api.post(f"/api/aprobaciones/{solicitud}", json={"aprobar": False}, headers=laura).status_code == 409
     recientes = api.get("/api/aprobaciones", headers=laura).json()["recientes"]
     assert recientes[0]["registro"]["tipo"] == "hitl_decidida"
+
+
+def test_un_intento_rechazado_lo_ve_el_solicitante_y_no_quien_lo_intento(api):
+    ana, laura, felipe = (entrar(api, u) for u in ("ana.atencion", "laura.atencion", "felipe.finanzas"))
+    _, solicitud = pedir_actualizacion(api, ana)
+    assert api.post(f"/api/aprobaciones/{solicitud}", json={"aprobar": True}, headers=felipe).status_code == 403
+
+    def intentos(cab):
+        recientes = api.get("/api/aprobaciones", headers=cab).json()["recientes"]
+        return [e["registro"] for e in recientes if e["registro"]["tipo"] == "hitl_intento_rechazado"]
+
+    assert intentos(felipe) == []  # el 403 ya le dijo lo que necesitaba; no ve quién pidió qué
+    assert [r["aprobador"] for r in intentos(ana)] == ["felipe.finanzas"]  # el solicitante sí lo ve
+    api.post(f"/api/aprobaciones/{solicitud}", json={"aprobar": False}, headers=laura)
+
+
+def test_la_api_rechaza_nombres_de_servidor_ajenos(api):
+    # Defensa contra DNS rebinding: una página de otro dominio, resuelta a 127.0.0.1, no puede hablar con la API.
+    cuerpo = {"usuario": "ana.atencion", "clave": CLAVE}
+    assert api.get("/api/salud", headers={"Host": "atacante.test:8000"}).status_code == 400
+    assert api.post("/api/login", json=cuerpo, headers={"Host": "atacante.test"}).status_code == 400
+    assert api.post("/api/login", json=cuerpo, headers={"Host": "localhost:8000"}).status_code == 200
+    assert api.get("/api/salud", headers={"Host": "127.0.0.1:8000"}).status_code == 200
+    assert api.get("/api/salud", headers={"Host": "[::1]:8000"}).status_code == 200
+
+
+def test_la_api_acepta_los_nombres_que_se_le_indiquen(crear_api):
+    from andimarket.api.app import host_permitido
+
+    assert host_permitido("demo.local:8000", ("demo.local",))
+    assert not host_permitido("otro.local", ("demo.local",))
+    assert not host_permitido("", ("demo.local",))
 
 
 def test_hitl_rechazado_no_ejecuta_la_accion(api):

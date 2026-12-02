@@ -53,6 +53,9 @@ def visible_para(record: dict[str, Any], sesion: Session, solicitudes_propias: s
         return record.get("usuario") == sesion.usuario
     if tipo in TIPOS_DE_AVISO:
         return record.get("usuario") == sesion.usuario or record.get("area_destino") == sesion.area
+    if tipo == "hitl_intento_rechazado":
+        # Quien intentó decidir sin poder hacerlo ya recibió su 403; no ve quién pidió qué. Lo ve el solicitante.
+        return sesion.usuario == record.get("solicitante") or record.get("solicitud") in solicitudes_propias
     if tipo in TIPOS_HITL:
         if sesion.usuario in (record.get("usuario"), record.get("solicitante"), record.get("aprobador")):
             return True
